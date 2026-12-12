@@ -46,6 +46,15 @@ pub fn linear_no_bias(
     candle_nn::linear_no_bias(in_dim, out_dim, vb)
 }
 
+/// A linear layer with bias, weight/bias at `<vb>.weight` and `<vb>.bias`.
+pub fn linear_with_bias(
+    in_dim: usize,
+    out_dim: usize,
+    vb: VarBuilder,
+) -> candle_core::Result<Linear> {
+    candle_nn::linear(in_dim, out_dim, vb)
+}
+
 /// Rows of a token embedding table, read straight from the memory-mapped checkpoint. A large
 /// vocabulary (EmbeddingGemma 2: 262144 x 512, 268 MB in bf16) needs a few hundred rows a batch, so
 /// the table is never loaded whole.

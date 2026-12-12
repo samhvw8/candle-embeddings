@@ -116,6 +116,32 @@ pub fn padding_mask(
     Tensor::from_vec(m, (lengths.len(), s, s), device)
 }
 
+/// Additive f32 mask (b, s, s) for causal attention over right-padded rows: valid queries see
+/// `k <= q` (and within `window` if set); padded queries keep key 0 open so softmax never hits NaN.
+pub fn causal_padding_mask(
+    lengths: &[usize],
+    s: usize,
+    window: Option<usize>,
+    device: &Device,
+) -> Result<Tensor> {
+    let mut m = vec![0f32; lengths.len() * s * s];
+    for (bi, &len) in lengths.iter().enumerate() {
+        for q in 0..s {
+            for k in 0..s {
+                let blocked = if q < len {
+                    k > q || k >= len || window.is_some_and(|w| q - k > w)
+                } else {
+                    k > 0
+                };
+                if blocked {
+                    m[(bi * s + q) * s + k] = f32::NEG_INFINITY;
+                }
+            }
+        }
+    }
+    Tensor::from_vec(m, (lengths.len(), s, s), device)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +196,21 @@ mod tests {
         );
         // Query 2 of row 1 is padding: no window, padded key still blocked.
         assert_eq!(m[1][2], vec![0., 0., inf]);
+        Ok(())
+    }
+
+    #[test]
+    fn causal_mask_blocks_future_and_padding() -> Result<()> {
+        let m: Vec<Vec<Vec<f32>>> =
+            causal_padding_mask(&[3, 2], 3, None, &Device::Cpu)?.to_vec3()?;
+        let inf = f32::NEG_INFINITY;
+        assert_eq!(
+            m[0],
+            vec![vec![0., inf, inf], vec![0., 0., inf], vec![0., 0., 0.]]
+        );
+        // Row 1 has length 2: query 1 sees 0..=1; padded query 2 keeps key 0 open (never NaN).
+        assert_eq!(m[1][1], vec![0., 0., inf]);
+        assert_eq!(m[1][2], vec![0., inf, inf]);
         Ok(())
     }
 

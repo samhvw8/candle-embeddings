@@ -41,6 +41,8 @@ pub enum Pooling {
     /// Mean over every valid token, prompt included (sentence-transformers `pooling_mode_mean_tokens`,
     /// `include_prompt: true`).
     Mean,
+    /// Last valid token of each right-padded row (causal decoder embedding models).
+    LastToken,
 }
 
 /// One embedding model: preprocess -> forward -> pool -> L2.
@@ -68,11 +70,18 @@ pub trait Encoder {
     /// One forward pass over at most `batch_size` texts, each prefixed with `prompt`.
     fn forward_texts(&self, batch: &[&str], prompt: Option<&str>) -> Result<Hidden>;
 
+    /// Optional projection after pooling and before L2 normalization (for example Dense heads).
+    fn post_pool(&self, pooled: Tensor) -> Result<Tensor> {
+        Ok(pooled)
+    }
+
     /// Pool and L2-normalize one batch. Fails on a non-finite value rather than return it.
     fn finish(&self, hidden: Hidden) -> Result<Vec<Vec<f32>>> {
         let pooled = match self.pooling() {
             Pooling::Mean => pool::mean(&hidden.states, &hidden.lengths)?,
+            Pooling::LastToken => pool::last_token(&hidden.states, &hidden.lengths)?,
         };
+        let pooled = self.post_pool(pooled)?;
         let rows: Vec<Vec<f32>> = pool::l2_normalize(&pooled)?
             .to_device(&Device::Cpu)?
             .to_vec2()?;

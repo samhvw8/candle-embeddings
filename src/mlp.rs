@@ -8,6 +8,10 @@ use candle_nn::Linear;
 pub enum Activation {
     /// `gelu_pytorch_tanh`.
     GeluTanh,
+    /// `gelu` (exact error-function GELU).
+    GeluExact,
+    /// `silu`.
+    Silu,
 }
 
 impl Activation {
@@ -15,6 +19,8 @@ impl Activation {
     pub fn from_config(name: &str) -> anyhow::Result<Self> {
         match name {
             "gelu_pytorch_tanh" => Ok(Self::GeluTanh),
+            "gelu" => Ok(Self::GeluExact),
+            "silu" => Ok(Self::Silu),
             other => anyhow::bail!("activation {other:?} is not implemented"),
         }
     }
@@ -22,6 +28,8 @@ impl Activation {
     pub fn apply(self, x: &Tensor) -> Result<Tensor> {
         match self {
             Self::GeluTanh => x.gelu(),
+            Self::GeluExact => x.gelu_erf(),
+            Self::Silu => x.silu(),
         }
     }
 }
@@ -52,6 +60,11 @@ mod tests {
             Activation::from_config("gelu_pytorch_tanh").unwrap(),
             Activation::GeluTanh
         );
-        assert!(Activation::from_config("silu").is_err());
+        assert_eq!(
+            Activation::from_config("gelu").unwrap(),
+            Activation::GeluExact
+        );
+        assert_eq!(Activation::from_config("silu").unwrap(), Activation::Silu);
+        assert!(Activation::from_config("mish").is_err());
     }
 }

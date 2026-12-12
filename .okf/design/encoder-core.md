@@ -25,7 +25,7 @@ its config, weight map and layer graph, plus kernels for layers only it has; eve
 against its reference on day one; and the [recipe](/recipes/adding-an-encoder-family.md) lists the
 steps in order with their measured gains.[^code]
 
-The first family is [EmbeddingGemma 2](/design/embeddinggemma2.md).
+The first family is [EmbeddingGemma 2](/design/embeddinggemma2.md); lightweight text-only families live in [text families](/design/text-families.md).
 
 # The Encoder trait
 
@@ -36,19 +36,21 @@ pub trait Encoder {
     fn device(&self) -> &Device;
     fn dtype(&self) -> DType;                     // compute dtype
     fn batch_size(&self) -> usize;
-    fn pooling(&self) -> Pooling;                 // Mean
+    fn pooling(&self) -> Pooling;                 // Mean or LastToken
     fn preprocess(&self, img: &DynamicImage) -> Result<Self::Image>;
     fn forward_images(&self, batch: &[Self::Image], prompt: Option<&str>) -> Result<Hidden>;
     fn forward_texts(&self, batch: &[&str], prompt: Option<&str>) -> Result<Hidden>;
-    // provided: finish (pool + L2 + non-finite check), embed_preprocessed, embed_images,
-    // embed_image_paths, embed_texts — all split the input into batch_size chunks.
+    fn post_pool(&self, pooled: Tensor) -> Result<Tensor> { Ok(pooled) }
+    // provided: finish (pool + post_pool + L2 + non-finite check), embed_preprocessed,
+    // embed_images, embed_image_paths, embed_texts — all split the input into batch_size chunks.
 }
 ```
 
-`Hidden` is the last hidden states (b, s, dim) in f32 with each row's valid length. The core pools
-and normalizes, so a family never writes its own pooling or L2. A non-finite value fails the batch
-(crashing beats corrupting). `Image` is a type the caller can build on a decode thread while the
-device runs the previous batch.
+`Hidden` is the last hidden states (b, s, dim) in f32 with each row's valid length. The core pools,
+runs `post_pool` (used for downstream Dense heads like `embeddinggemma300m`'s `2_Dense -> 3_Dense`),
+and L2-normalizes, so a family never writes its own pooling or L2. A non-finite value fails the
+batch (crashing beats corrupting). `Image` is a type the caller can build on a decode thread while
+the device runs the previous batch.
 
 # Core blocks
 
@@ -56,14 +58,14 @@ device runs the previous batch.
 
 | Block | The call a family makes | Families |
 |---|---|---|
-| `weights.rs` | `Checkpoint::new(path)`, `.var_builder(dtype, dev)` (mmap, tensors read on demand), `.token_table(name, vocab, hidden)` (rows read from the map, never the whole table), `linear_no_bias`, `model_dir(model, revision, files, download)`, `hub_cache_dir()` | embeddinggemma2 |
-| `norm.rs` | `RmsNorm::new` (weight as stored), `RmsNorm::without_scale`; fused kernel, f32 accumulation | embeddinggemma2 |
-| `rope.rs` | `tables_1d` + `apply` (text); `axial_inv_freq`, `tables_axial_2d` + `apply_axial_2d` (2-D ViT RoPE on the fused 1-D kernel) | embeddinggemma2 (text: 1-D, vision: axial) |
-| `attention.rs` | `heads_first` (stride fix), `attention(q, k, v, mask)` (plain, GQA, f32 softmax), `attention_fused(q, k, v)` (per-backend: Metal `sdpa`; CUDA bf16/f16 FlashAttention-2 with the `flash-attn` feature; else plain), `padding_mask(lengths, s, window, dev)` | embeddinggemma2 (vision: fused; text: plain with mask) |
-| `mlp.rs` | `Activation::from_config`, `GatedMlp { gate, up, down, act }` | embeddinggemma2 |
+| `weights.rs` | `Checkpoint::new(path)`, `.var_builder(dtype, dev)` (mmap, tensors read on demand), `.token_table(name, vocab, hidden)` (rows read from the map, never the whole table), `linear_no_bias`, `linear_with_bias`, `model_dir(model, revision, files, download)`, `hub_cache_dir()` | all families |
+| `norm.rs` | `RmsNorm::new` (weight as stored), `RmsNorm::new_plus_one` (`1 + weight`), `RmsNorm::without_scale`, `LayerNorm::new`; f32 accumulation | embeddinggemma2, embeddinggemma300m, qwen3_embedding, multilingual_e5 |
+| `rope.rs` | `tables_1d` + `apply` (text); `axial_inv_freq`, `tables_axial_2d` + `apply_axial_2d` (2-D ViT RoPE on the fused 1-D kernel) | embeddinggemma2, qwen3_embedding, embeddinggemma300m |
+| `attention.rs` | `heads_first` (stride fix), `attention(q, k, v, mask)` (plain, GQA, f32 softmax), `attention_fused(q, k, v)`, `padding_mask`, `causal_padding_mask` | all families |
+| `mlp.rs` | `Activation::from_config` (`gelu_pytorch_tanh`, `gelu`, `silu`), `GatedMlp { gate, up, down, act }` | all families |
 | `preprocess.rs` | `open_image` (EXIF), `resize_bicubic_aa` (torchvision uint8 bit-exact), `patchify(img, patch)`, `Patches`, `pixel_maxdiff` | embeddinggemma2 |
-| `pool.rs` | `mean(states, lengths)`, `l2_normalize` (both through `Encoder::finish`), `grid_sum(h, w, h, k)` (ViT k x k pooling; the caller folds 1/k² into its next scale) | embeddinggemma2 |
-| `exact.rs` | implement `ExactCheck` (`patch_size`, optional `image_input_ids`), then `exact::run(&enc, &Spec, verbose)` and `Report::check_f32()` for an exact path (cosine >= 0.99999 and max element difference <= 1e-4, so a bf16 result at 0.999784 fails) or `Report::check(min_cos)` for a half-precision path. Both fail on a NaN cosine and on empty fixtures | embeddinggemma2 |
+| `pool.rs` | `mean(states, lengths)`, `last_token(states, lengths)`, `l2_normalize` (through `Encoder::finish`), `grid_sum(h, w, h, k)` | all families |
+| `exact.rs` | `ExactCheck` + `exact::run` (multimodal) and `TextSpec` + `exact::run_text` (text-only) checking `Report::check_f32()` / `TextReport::check_f32()` (`cos >= 0.99999`, `max \|diff\| <= 1e-4`) | all families |
 
 **What a family writes.** Its config struct (refusing settings it does not implement), its weight map
 (EmbeddingGemma 2: `Gemma4ClippableLinear` keeps weights at `<name>.linear.weight`), its layer

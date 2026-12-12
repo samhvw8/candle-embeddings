@@ -315,6 +315,89 @@ pub fn run<E: ExactCheck>(enc: &E, spec: &Spec, verbose: bool) -> Result<Report>
     Ok(rep)
 }
 
+/// Reference spec for text-only encoder families (`ref/texts.json` + `ref/texts_<key>.f32`).
+pub struct TextSpec<'a> {
+    pub fixtures: PathBuf,
+    pub text_prompts: &'a [(&'a str, Option<&'a str>)],
+}
+
+impl TextSpec<'_> {
+    pub fn available(&self) -> bool {
+        self.fixtures.join("ref/texts.json").is_file()
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct TextReport {
+    pub text: Vec<(String, f32)>,
+    pub max_abs_diff: f32,
+}
+
+impl TextReport {
+    pub fn min_cosine(&self) -> f32 {
+        stats(&self.text).0
+    }
+
+    pub fn summary(&self) -> String {
+        let (min_c, mean_c) = stats(&self.text);
+        format!(
+            "text cos min {min_c:.6} mean {mean_c:.6} | max |diff| {:.2e} | n {}",
+            self.max_abs_diff,
+            self.text.len()
+        )
+    }
+
+    pub fn check(&self, min_cos: f32) -> Result<()> {
+        ensure!(!self.text.is_empty(), "nothing compared: 0 texts");
+        if let Some((name, c)) = self.text.iter().find(|(_, c)| !c.is_finite()) {
+            anyhow::bail!("{name}: cosine is {c}");
+        }
+        ensure!(
+            self.max_abs_diff.is_finite(),
+            "element difference is {}",
+            self.max_abs_diff
+        );
+        ensure!(self.min_cosine() >= min_cos, "{}", self.summary());
+        Ok(())
+    }
+
+    pub fn check_f32(&self) -> Result<()> {
+        self.check(F32_MIN_COSINE)?;
+        ensure!(
+            self.max_abs_diff <= F32_MAX_ABS_DIFF,
+            "max element difference {} is above {F32_MAX_ABS_DIFF}: {}",
+            self.max_abs_diff,
+            self.summary()
+        );
+        Ok(())
+    }
+}
+
+/// Run text-only exactness checks across all `text_prompts`.
+pub fn run_text<E: Encoder>(enc: &E, spec: &TextSpec, verbose: bool) -> Result<TextReport> {
+    let dir = &spec.fixtures;
+    let dim = enc.dim();
+    let texts: RefTexts =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("ref/texts.json"))?)?;
+    let tx: Vec<&str> = texts.texts.iter().map(String::as_str).collect();
+    let mut rep = TextReport::default();
+    for &(key, prompt) in spec.text_prompts {
+        let want = read_f32(&dir.join(format!("ref/texts_{key}.f32")))?;
+        ensure!(want.len() == tx.len() * dim, "ref/texts_{key}.f32 size");
+        let got = enc.embed_texts(&tx, prompt)?;
+        for (i, g) in got.iter().enumerate() {
+            let w = &want[i * dim..(i + 1) * dim];
+            let c = cosine(g, w);
+            rep.max_abs_diff = rep.max_abs_diff.max(max_abs(g, w));
+            if verbose && (i == 0 || i + 1 == got.len() || c < 0.9999) {
+                println!("  text[{key}] {i:2} ({} chars) cos {c:.6}", tx[i].len());
+            }
+            rep.text.push((format!("{key}:{i}"), c));
+        }
+    }
+    Ok(rep)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,4 +1,4 @@
-//! Pooling: sequence mean, L2, and the spatial k x k sum of a ViT patch grid.
+//! Pooling: sequence mean, last-token gather, L2, and the spatial k x k sum of a ViT patch grid.
 
 use candle_core::{Result, Tensor};
 
@@ -10,6 +10,20 @@ pub fn mean(states: &Tensor, lengths: &[usize]) -> Result<Tensor> {
     let mut w = vec![0f32; b * s];
     for (bi, &len) in lengths.iter().enumerate() {
         w[bi * s..bi * s + len].fill(1.0 / len as f32);
+    }
+    let w = Tensor::from_vec(w, (b, 1, s), states.device())?;
+    w.matmul(states)?.squeeze(1)
+}
+
+/// Last valid token of each right-padded row (`lengths[i] - 1`): (b, s, d) f32 -> (b, d).
+pub fn last_token(states: &Tensor, lengths: &[usize]) -> Result<Tensor> {
+    let (b, s, _) = states.dims3()?;
+    let mut w = vec![0f32; b * s];
+    for (bi, &len) in lengths.iter().enumerate() {
+        if len == 0 || len > s {
+            candle_core::bail!("last_token: row {bi} length {len} outside 1..={s}");
+        }
+        w[bi * s + len - 1] = 1.0;
     }
     let w = Tensor::from_vec(w, (b, 1, s), states.device())?;
     w.matmul(states)?.squeeze(1)
@@ -44,10 +58,18 @@ mod tests {
     use candle_core::Device;
 
     #[test]
-    fn mean_ignores_padding() -> Result<()> {
-        let x = Tensor::new(&[[[1f32, 2.], [3., 4.], [100., 100.]]], &Device::Cpu)?;
-        let m: Vec<Vec<f32>> = mean(&x, &[2])?.to_vec2()?;
-        assert_eq!(m, vec![vec![2., 3.]]);
+    fn mean_and_last_token_ignore_padding() -> Result<()> {
+        let x = Tensor::new(
+            &[
+                [[1f32, 2.], [3., 4.], [100., 100.]],
+                [[5., 6.], [7., 8.], [9., 10.]],
+            ],
+            &Device::Cpu,
+        )?;
+        let m: Vec<Vec<f32>> = mean(&x, &[2, 3])?.to_vec2()?;
+        assert_eq!(m, vec![vec![2., 3.], vec![7., 8.]]);
+        let lt: Vec<Vec<f32>> = last_token(&x, &[2, 3])?.to_vec2()?;
+        assert_eq!(lt, vec![vec![3., 4.], vec![9., 10.]]);
         let n: Vec<Vec<f32>> =
             l2_normalize(&Tensor::new(&[[3f32, 4.]], &Device::Cpu)?)?.to_vec2()?;
         assert_eq!(n, vec![vec![0.6, 0.8]]);

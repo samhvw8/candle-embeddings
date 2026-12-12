@@ -1,9 +1,6 @@
 # candle-embeddings
 
-Image and text embeddings in Rust, without Python. candle-embeddings runs **EmbeddingGemma 2**
-(`google/embeddinggemma-2`) on [candle](https://github.com/huggingface/candle): images and texts
-become 768-d unit vectors in one shared space. It runs on Apple GPUs (Metal), NVIDIA GPUs (CUDA) or
-the CPU.
+Image and text embeddings in Rust, without Python. candle-embeddings runs multimodal **EmbeddingGemma 2** (`google/embeddinggemma-2`) and lightweight text-only embedding families (**multilingual-e5-small**, **EmbeddingGemma 300m**, **Qwen3-Embedding-0.6B**) on [candle](https://github.com/huggingface/candle), producing normalized embeddings on Apple GPUs (Metal), NVIDIA GPUs (CUDA), or the CPU.
 
 - **Same vectors as the official pipeline.** In f32, on 15 test images and 26 text inputs, the
   minimum cosine against sentence-transformers is 1.000000 on Metal and on the CPU
@@ -139,10 +136,17 @@ rates as a floor.
 | `flash-attn` | FlashAttention-2 for bf16 and f16 attention on CUDA (sm_80+, implies `cuda`). Needs `nvcc`, `CUDA_COMPUTE_CAP` and network access for CUTLASS. The first build took 18 minutes on a 2x Xeon box |
 | `download` | Fetch a model that is not in the local cache (`hf-hub`). Off by default: it adds an HTTP and TLS stack, 395 dependencies instead of 220 ([decision](.okf/decisions/model-cache.md)) |
 
+## Supported families
+
+| Family | Model | Type | Dim | Metal f32 Stage-0 parity | Doc |
+|---|---|---|---|---|---|
+| `embeddinggemma2` | `google/embeddinggemma-2` | Vision + Text | 768 | `min cos 1.000000` | [`.okf/design/embeddinggemma2.md`](.okf/design/embeddinggemma2.md) |
+| `multilingual_e5` | `intfloat/multilingual-e5-small` | Text | 384 | `min cos 1.000000`, `max \|diff\| 1.79e-7` | [`.okf/design/text-families.md`](.okf/design/text-families.md) |
+| `qwen3_embedding` | `Qwen/Qwen3-Embedding-0.6B` | Text | 1024 | `min cos 1.000000`, `max \|diff\| 4.81e-7` | [`.okf/design/text-families.md`](.okf/design/text-families.md) |
+| `embeddinggemma300m` | `google/embeddinggemma-300m` (`unsloth/embeddinggemma-300m`) | Text | 768 | `min cos 1.000000`, `max \|diff\| 2.83e-7` | [`.okf/design/text-families.md`](.okf/design/text-families.md) |
+
 ## Limits
 
-- **One model family.** EmbeddingGemma 2 only. New families follow the
-  [recipe](.okf/recipes/adding-an-encoder-family.md).
 - **Not on crates.io.** Depend on the git repository.
 - **No model weights included.** EmbeddingGemma 2 weights are subject to Google's Gemma terms.
 - **Tested hardware:** Metal on an M1 Pro, CUDA on one RTX 3060 (Linux). Other GPUs and Windows
@@ -159,6 +163,7 @@ rates as a floor.
 | Understand the crate and its modules | [`.okf/getting-started.md`](.okf/getting-started.md) |
 | See the `Encoder` trait and the shared blocks | [`.okf/design/encoder-core.md`](.okf/design/encoder-core.md) |
 | See how EmbeddingGemma 2 works: inputs, preprocessing, parity, throughput | [`.okf/design/embeddinggemma2.md`](.okf/design/embeddinggemma2.md) |
+| See the text-only families: E5, Qwen3-Embedding, EmbeddingGemma 300m | [`.okf/design/text-families.md`](.okf/design/text-families.md) |
 | Add a model family: exact first, then the speed steps with measured gains | [`.okf/recipes/adding-an-encoder-family.md`](.okf/recipes/adding-an-encoder-family.md) |
 | Know why downloading is opt-in | [`.okf/decisions/model-cache.md`](.okf/decisions/model-cache.md) |
 

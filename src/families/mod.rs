@@ -2,3 +2,6 @@
 //! layer graph (`.okf/recipes/adding-an-encoder-family.md`).
 
 pub mod embeddinggemma2;
+pub mod embeddinggemma300m;
+pub mod multilingual_e5;
+pub mod qwen3_embedding;
